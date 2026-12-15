@@ -53,11 +53,9 @@ jobs:
     runs-on: ubuntu-latest
     # The `npm-publish` environment is where the publish credential lives,
     # either an NPM_TOKEN secret or the trusted-publisher registration on
-    # npmjs.com. It also carries a required reviewer while LAC-6116 holds the
-    # 0.1.5 publish approval, so until that clears this job parks on a review
-    # request instead of publishing. Drop the reviewer once 0.1.5 is out or
-    # every release needs a click, which is the thing this workflow exists to
-    # remove.
+    # npmjs.com. It also has a required reviewer, kept on purpose (LAC-7140):
+    # it is the one human check between a merge to main and a publish under
+    # the owner's npm account. Each release waits here for that approval.
     environment: npm-publish
     permissions:
       contents: read
