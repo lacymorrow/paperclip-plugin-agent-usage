@@ -11,6 +11,7 @@
   },
   "files": [
     "dist/",
+    "migrations/",
     "screenshots/",
     "README.md",
     "LICENSE"
