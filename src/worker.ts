@@ -13,7 +13,18 @@ import {
   type ToolRunContext,
 } from "@paperclipai/plugin-sdk";
 import { killActiveProbes, runProbeShell } from "./cli-probe.ts";
-import { DEFAULT_CONFIG, JOB_KEYS, STATE_KEYS, TOOL_NAMES } from "./constants.ts";
+import { DATA_KEYS, DEFAULT_CONFIG, JOB_KEYS, STATE_KEYS, TOOL_NAMES } from "./constants.ts";
+import {
+  AGENT_USAGE_SQL,
+  DEFAULT_WINDOW_DAYS,
+  agentUsageQueryParams,
+  buildAgentUsageReport,
+  formatAgentUsageSummary,
+  normalizeWindowDays,
+  type AgentUsageQueryRow,
+  type AgentUsageReport,
+  type AgentUsageResult,
+} from "./agent-usage.ts";
 import { isCliFallbackEnabled, readPluginConfig, type PluginConfig } from "./config.ts";
 import {
   TOKEN_REF_FAILURE_MESSAGES,
@@ -422,6 +433,44 @@ function buildSummary(snapshot: ProviderSnapshot): string {
 }
 
 // ---------------------------------------------------------------------------
+// Per-agent token usage
+// ---------------------------------------------------------------------------
+
+/**
+ * Read per-agent token totals for one company.
+ *
+ * `companyId` must come from a host-authorized source: `runCtx.companyId` for a
+ * tool, or the `companyId` the bridge injects into a getData handler. The host
+ * overwrites any `companyId` the UI puts in `params` with the one it authorized
+ * (see `handleGetData` in the SDK), so the handler below can trust its own
+ * argument — but only because it reads that field and not a second copy of it.
+ */
+export async function readAgentUsage(
+  ctx: Pick<PluginContext, "db">,
+  companyId: string,
+  windowDays: number,
+  now = new Date(),
+): Promise<AgentUsageReport> {
+  const rows = await ctx.db.query<AgentUsageQueryRow>(
+    AGENT_USAGE_SQL,
+    agentUsageQueryParams(companyId, windowDays, now),
+  );
+  return buildAgentUsageReport({ rows, windowDays, now });
+}
+
+/**
+ * Why a failure here is reported rather than swallowed.
+ *
+ * `ctx.db.query` throws when the plugin's database namespace is not active —
+ * which is what an operator sees if they upgraded from a version without the
+ * `database` block and the host has not yet provisioned the namespace. A blank
+ * table would read as "no agents used anything", which is a lie. The UI shows
+ * this message instead.
+ */
+export const AGENT_USAGE_UNAVAILABLE =
+  "Could not read recorded run usage. This needs the plugin's database namespace to be active and the costs.read, agents.read and database.namespace.read capabilities to be granted. Reinstall or upgrade the plugin if it was installed before per-agent usage was added.";
+
+// ---------------------------------------------------------------------------
 // Plugin definition
 // ---------------------------------------------------------------------------
 
@@ -441,6 +490,25 @@ const plugin: PaperclipPlugin = definePlugin({
         stateKey: STATE_KEYS.history,
       })) as UsageHistoryEntry[] | null;
       return history ?? [];
+    });
+
+    ctx.data.register(DATA_KEYS.agentUsage, async (params): Promise<AgentUsageResult> => {
+      // The bridge overwrites this with the company it authorized the caller
+      // for, so it is not the UI's to choose. Absent means the page was opened
+      // outside a company context and there is nothing to scope a read to.
+      const companyId = typeof params["companyId"] === "string" ? params["companyId"] : null;
+      if (!companyId) {
+        return { report: null, error: "No company context for this page." };
+      }
+      const windowDays = normalizeWindowDays(params["windowDays"]);
+      try {
+        return { report: await readAgentUsage(ctx, companyId, windowDays), error: null };
+      } catch (error) {
+        ctx.logger.warn("Per-agent usage read failed", {
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return { report: null, error: AGENT_USAGE_UNAVAILABLE };
+      }
     });
 
     ctx.actions.register("refresh", async () => {
@@ -538,6 +606,46 @@ const plugin: PaperclipPlugin = definePlugin({
         }
 
         return { content: buildSummary(snapshot) };
+      },
+    );
+
+    ctx.tools.register(
+      TOOL_NAMES.getAgentUsage,
+      {
+        displayName: "Get Per-Agent Token Usage",
+        description:
+          "Returns token usage per agent from Paperclip's recorded run usage, with each agent's share of the company total. Tokens, not money.",
+        parametersSchema: {
+          type: "object",
+          properties: {
+            windowDays: { type: "number", default: DEFAULT_WINDOW_DAYS },
+            limit: { type: "number" },
+          },
+        },
+      },
+      async (params: unknown, runCtx: ToolRunContext): Promise<ToolResult> => {
+        const { windowDays, limit } = (params ?? {}) as { windowDays?: unknown; limit?: unknown };
+        const days = normalizeWindowDays(windowDays);
+        // A calling agent asking for "the top few" should not be able to ask
+        // for a thousand lines of text; the structured payload carries the rest.
+        const named =
+          typeof limit === "number" && Number.isFinite(limit) && limit >= 1
+            ? Math.min(Math.floor(limit), 25)
+            : 5;
+
+        let report: AgentUsageReport;
+        try {
+          report = await readAgentUsage(ctx, runCtx.companyId, days);
+        } catch (error) {
+          ctx.logger.warn("Per-agent usage tool read failed", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return { error: AGENT_USAGE_UNAVAILABLE };
+        }
+
+        // Ranked text for the agent to read, full ranking in `data` so a caller
+        // that wants the tail does not have to parse prose.
+        return { content: formatAgentUsageSummary(report, named), data: report };
       },
     );
 

@@ -19,6 +19,13 @@ export const JOB_KEYS = {
 export const TOOL_NAMES = {
   getUsage: "get-usage",
   getUsageSummary: "get-usage-summary",
+  getAgentUsage: "get-agent-usage",
+} as const;
+
+export const DATA_KEYS = {
+  latestQuota: "latest-quota",
+  usageHistory: "usage-history",
+  agentUsage: "agent-usage",
 } as const;
 
 export const STATE_KEYS = {

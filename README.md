@@ -27,7 +27,8 @@ A [Paperclip](https://docs.paperclip.ing) plugin that tracks AI provider usage q
 
 - **Dashboard widget** — current Claude usage (session, weekly, per-model) with color-coded bars
 - **Full usage page** — detailed view with usage history
-- **Agent tools** — `get-usage` and `get-usage-summary` so agents can self-throttle
+- **Tokens by agent** — which agents spent the quota, from Paperclip's own recorded run usage
+- **Agent tools** — `get-usage`, `get-usage-summary` and `get-agent-usage` so agents can self-throttle
 - **Scheduled polling** — fetches usage every 15 minutes (configurable)
 - **Auto-detection** — reads Claude OAuth tokens from `~/.claude` or the macOS Keychain
 - **Reset times** — see when each quota window rolls over
@@ -148,6 +149,31 @@ Returns raw quota data (JSON) for a provider. Use this when an agent needs to de
 ### `get-usage-summary`
 
 Returns a human-readable summary of remaining capacity across all configured providers, including reset times. Good for narrative responses ("you have 47% of your weekly quota left, resetting in 2 days").
+
+### `get-agent-usage`
+
+Returns token usage per agent, ranked, with each agent's share of the company total. For a manager agent deciding who to hand expensive work to. Takes `windowDays` (default 7, capped at 90) and `limit` (how many agents to name in the text; the full ranking is always in the structured result).
+
+## Tokens by agent
+
+The quota bars answer "how much of the account is gone". This section answers "who spent it".
+
+It exists because cost-based views cannot answer that on a subscription. Paperclip records every run on a Claude subscription with its token counts but prices it at zero (`billingType: subscription_included`), so cost pages show $0 and budgets — which are denominated in cents — never trigger. Tokens are the only honest unit for that case, so this reports tokens and no money.
+
+The data is Paperclip's own: the plugin reads the host core tables `cost_events` and `agents` through `ctx.db.query`, scoped to the company the host authorized for the viewer. It sends nothing anywhere and stores nothing of its own.
+
+### What it cannot tell you
+
+- **Work in flight is missing.** A run's usage is recorded when the run ends, so an agent mid-run shows its previous total.
+- **Sub-agent tokens are missing** where Claude Code does not report them back to Paperclip.
+- **Input includes cache-creation tokens.** The Claude adapter folds "cache write" into `input_tokens` before Paperclip stores it, and subscription rows carry no raw usage JSON, so no separate cache-write figure survives anywhere. The table shows input (including cache writes), cache read, and output — three columns, not four.
+- **Tokens are not cost.** Cache reads are cheaper per token than fresh input, so an agent's share of tokens is not its share of the bill. On a flat subscription there is no bill to apportion, which is the point.
+
+### Capabilities and upgrading
+
+This section needs `costs.read`, `agents.read` and `database.namespace.read`, plus the manifest's `database` block that whitelists the two core tables. The `migrations/` directory it points at is intentionally empty — the plugin stores nothing; the block exists only because the host provisions the namespace that `ctx.db.query` requires from it.
+
+Upgrading from a version before this feature adds capabilities, so the host may ask the operator to re-consent. Until the namespace is active the section shows a short message saying so rather than an empty table, because "no agent used anything" and "could not read usage" mean opposite things.
 
 ## Development
 

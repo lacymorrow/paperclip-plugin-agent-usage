@@ -1,4 +1,5 @@
 import type { PaperclipPluginManifestV1 } from "@paperclipai/plugin-sdk";
+import { AGENT_USAGE_CORE_READ_TABLES, DEFAULT_WINDOW_DAYS, MAX_WINDOW_DAYS } from "./agent-usage.ts";
 import {
   DEFAULT_CONFIG,
   EXPORT_NAMES,
@@ -33,7 +34,22 @@ const manifest: PaperclipPluginManifestV1 = {
     "ui.page.register",
     "instance.settings.register",
     "secrets.read-ref",
+    // Per-agent token usage reads the host's own recorded run usage. There is
+    // no ctx.costs client in the SDK (checked through 2026.1214.0), so the only
+    // route is ctx.db.query against whitelisted core tables, which needs both
+    // of these plus the database block below.
+    "costs.read",
+    "agents.read",
+    "database.namespace.read",
   ],
+  // Declared only to whitelist the two core tables the per-agent usage table
+  // reads. The plugin stores nothing of its own, so ./migrations holds no SQL —
+  // see migrations/README.md.
+  database: {
+    namespaceSlug: "agent_usage",
+    migrationsDir: "./migrations",
+    coreReadTables: [...AGENT_USAGE_CORE_READ_TABLES],
+  },
   entrypoints: {
     worker: "./dist/worker.js",
     ui: "./dist/ui",
@@ -99,6 +115,26 @@ const manifest: PaperclipPluginManifestV1 = {
           provider: {
             type: "string",
             description: "Provider to query. Defaults to 'claude'.",
+          },
+        },
+      },
+    },
+    {
+      name: TOOL_NAMES.getAgentUsage,
+      displayName: "Get Per-Agent Token Usage",
+      description:
+        "Returns token usage per agent from Paperclip's own recorded run usage: tokens for the last 24 hours and for a trailing window, plus each agent's share of the company total. Use this to see which agents are consuming a shared subscription's quota before assigning expensive work. Tokens, not money: runs on a Claude subscription are recorded at zero cost, so cost-based views read $0. Usage is recorded when a run ends, so work in flight is missing.",
+      parametersSchema: {
+        type: "object",
+        properties: {
+          windowDays: {
+            type: "number",
+            description: `Length of the trailing window in days. Defaults to ${DEFAULT_WINDOW_DAYS}, capped at ${MAX_WINDOW_DAYS}.`,
+            default: DEFAULT_WINDOW_DAYS,
+          },
+          limit: {
+            type: "number",
+            description: "How many agents to name in the text summary. Defaults to 5. The full ranking is always in the structured result.",
           },
         },
       },

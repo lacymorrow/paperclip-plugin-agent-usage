@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Tokens by agent.** A ranked table on the usage page and a `get-agent-usage` agent tool, both built from Paperclip's own recorded run usage (`cost_events` joined to `agents`, read through `ctx.db.query`). Per agent: tokens for the last 24 hours and the last 7 days, the input / cache-read / output split, and the agent's share of the company total. This is the view that was missing when the weekly bar turns red on a shared subscription, where every run is recorded at zero cost and the cost pages read $0 ([#102]).
+
+  Adds the `costs.read`, `agents.read` and `database.namespace.read` capabilities and a `database` block whitelisting those two core tables, so upgrading may prompt the operator to re-consent. `migrations/` is deliberately empty: the plugin stores nothing, and the block exists only because the host provisions the namespace `ctx.db.query` needs from it.
+
+  Three token columns, not four: the Claude adapter folds cache-creation tokens into `input_tokens` before Paperclip stores them and subscription rows carry no raw usage JSON, so a separate cache-write figure does not exist to report.
 - `claudeCliFallback` setting (default `true`, so existing installs are unchanged). Set it to `false` to keep the plugin on the OAuth usage API: a failed poll is reported as an error on the widget and as `degraded` on the health panel instead of starting `claude /usage`, and a failed snapshot now carries the `source` of the path that failed ([#101]).
 
 ### Fixed
@@ -17,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 [#92]: https://github.com/lacymorrow/paperclip-plugin-agent-usage/issues/92
 [#101]: https://github.com/lacymorrow/paperclip-plugin-agent-usage/issues/101
+[#102]: https://github.com/lacymorrow/paperclip-plugin-agent-usage/issues/102
 
 ## [0.1.5] - 2026-10-28
 

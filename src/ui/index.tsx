@@ -5,6 +5,11 @@ import {
   type PluginPageProps,
   type PluginWidgetProps,
 } from "@paperclipai/plugin-sdk/ui";
+import {
+  formatTokens,
+  type AgentUsageReport,
+  type AgentUsageResult,
+} from "../agent-usage.ts";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -564,7 +569,7 @@ export function AgentUsageDashboardWidget(_props: PluginWidgetProps) {
 // Full Page
 // ---------------------------------------------------------------------------
 
-export function AgentUsagePage(_props: PluginPageProps) {
+export function AgentUsagePage({ context }: PluginPageProps) {
   const { data: snapshot, loading, refresh: refreshSnapshot } = usePluginData<ProviderSnapshot | null>(
     "latest-quota",
     {}
@@ -573,7 +578,21 @@ export function AgentUsagePage(_props: PluginPageProps) {
     "usage-history",
     {}
   );
-  const { refreshing, didRefresh, error: refreshError, handleRefresh } = useRefresh(refreshSnapshot, refreshHistory);
+  // The host overwrites companyId with the one it authorized for this viewer,
+  // so sending it here only tells the worker which page is asking.
+  const {
+    data: agentUsage,
+    loading: agentUsageLoading,
+    refresh: refreshAgentUsage,
+  } = usePluginData<AgentUsageResult>("agent-usage", {
+    companyId: context.companyId,
+    windowDays: AGENT_USAGE_WINDOW_DAYS,
+  });
+  const { refreshing, didRefresh, error: refreshError, handleRefresh } = useRefresh(
+    refreshSnapshot,
+    refreshHistory,
+    refreshAgentUsage
+  );
 
   return (
     <div style={base.pagePadding}>
@@ -650,6 +669,17 @@ export function AgentUsagePage(_props: PluginPageProps) {
           ))}
         </section>
       )}
+
+      <section style={{ marginTop: "28px" }}>
+        <hr style={base.divider} />
+        <h3 style={{ ...base.subheading, marginBottom: "8px" }}>
+          Tokens by Agent
+          <span style={{ ...base.metaInline, fontWeight: 400 }}>
+            last {AGENT_USAGE_WINDOW_DAYS} days
+          </span>
+        </h3>
+        <AgentUsageSection result={agentUsage} loading={agentUsageLoading} />
+      </section>
 
       {history && history.length > 0 && (
         <section style={{ marginTop: "28px" }}>
@@ -777,3 +807,225 @@ function UsagePill({ percent }: { percent: number }) {
 // since doing so suppressed that form entirely, including its secret-picker
 // widget for claudeOAuthTokenRef. Status/account/source are already shown
 // on the main page above.
+
+// ---------------------------------------------------------------------------
+// Tokens by agent
+//
+// This answers the one question the quota bars above cannot: when the weekly
+// bar is red, who spent it. On a Claude subscription every run is recorded at
+// zero cost, so the host's cost pages read $0 and this is the only honest
+// unit — hence tokens everywhere here and no money column.
+//
+// Deliberately not here: a per-model split, a date picker, a chart, and a
+// "top 3" line on the dashboard widget. Each is a second thing to read on a
+// page whose job is "who is burning the quota", and the answer to that is the
+// first row.
+// ---------------------------------------------------------------------------
+
+/** Trailing window the page reads. The issue asked for 7 days. */
+const AGENT_USAGE_WINDOW_DAYS = 7;
+
+function AgentUsageSection({
+  result,
+  loading,
+}: {
+  result: AgentUsageResult | null | undefined;
+  loading: boolean;
+}) {
+  if (loading && !result) return <LoadingSkeleton bars={2} />;
+
+  // A read failure must not render as an empty table: "no agent used anything"
+  // and "could not read usage" look identical and mean opposite things.
+  if (result?.error) {
+    return (
+      <div
+        style={{
+          padding: "14px 16px",
+          fontSize: "12px",
+          lineHeight: 1.5,
+          color: t.mutedFg,
+          border: `1px solid ${t.border}`,
+          borderRadius: "var(--radius, 0)",
+          background: t.muted,
+        }}
+      >
+        {result.error}
+      </div>
+    );
+  }
+
+  const report = result?.report ?? null;
+  if (!report || report.agents.length === 0) {
+    return (
+      <div
+        style={{
+          padding: "24px",
+          textAlign: "center",
+          color: t.mutedFg,
+          fontSize: "13px",
+          border: `1px dashed ${t.border}`,
+          borderRadius: "var(--radius, 0)",
+        }}
+      >
+        No agent token usage recorded in the last {AGENT_USAGE_WINDOW_DAYS} days.
+        <br />
+        <span style={{ fontSize: "12px" }}>
+          Usage is recorded when a run ends, so a company whose agents have not run yet shows
+          nothing here.
+        </span>
+      </div>
+    );
+  }
+
+  return (
+    <>
+      <AgentUsageTable report={report} />
+      <p
+        style={{
+          margin: "8px 0 0",
+          fontSize: "11px",
+          lineHeight: 1.5,
+          color: t.mutedFg,
+        }}
+      >
+        Recorded when a run ends, so work in flight is missing, and sub-agent tokens that Claude
+        Code does not report back to Paperclip are not counted. Input includes cache-creation
+        tokens — the provider reports them folded together, so they cannot be split back out.
+      </p>
+    </>
+  );
+}
+
+function AgentUsageTable({ report }: { report: AgentUsageReport }) {
+  const thStyle: CSSProperties = {
+    textAlign: "left",
+    padding: "6px 8px",
+    fontSize: "11px",
+    fontWeight: 600,
+    color: t.mutedFg,
+    borderBottom: `1px solid ${t.border}`,
+    background: t.muted,
+    whiteSpace: "nowrap",
+  };
+  const thNum: CSSProperties = { ...thStyle, textAlign: "right" };
+  const cell: CSSProperties = {
+    padding: "6px 8px",
+    borderBottom: `1px solid ${t.border}`,
+    color: t.fg,
+  };
+  const cellNum: CSSProperties = {
+    ...cell,
+    textAlign: "right",
+    fontVariantNumeric: "tabular-nums",
+    whiteSpace: "nowrap",
+  };
+
+  return (
+    <table
+      style={{
+        width: "100%",
+        fontSize: "12px",
+        borderCollapse: "collapse",
+        borderRadius: "var(--radius, 0)",
+        overflow: "hidden",
+        border: `1px solid ${t.border}`,
+      }}
+    >
+      <thead>
+        <tr>
+          <th style={thStyle}>Agent</th>
+          <th style={thNum}>Last 24h</th>
+          <th style={thNum}>Last {report.windowDays}d</th>
+          <th style={{ ...thStyle, width: "28%" }}>Share</th>
+        </tr>
+      </thead>
+      <tbody>
+        {report.agents.map((agent, i) => (
+          <tr key={agent.agentId} style={{ background: i % 2 === 0 ? t.card : t.muted }}>
+            <td style={cell}>
+              <div style={{ fontWeight: 500 }}>{agent.agentName}</div>
+              {/* The input / cache read / output split the issue asked for.
+                  As its own columns this table would be seven wide; as one
+                  muted line it stays scannable and loses nothing. */}
+              <div style={{ fontSize: "11px", color: t.mutedFg, marginTop: "2px" }}>
+                in {formatTokens(agent.window.inputTokens)} · cache read{" "}
+                {formatTokens(agent.window.cacheReadTokens)} · out{" "}
+                {formatTokens(agent.window.outputTokens)}
+              </div>
+            </td>
+            <td style={cellNum}>{formatTokens(agent.today.totalTokens)}</td>
+            <td style={cellNum}>{formatTokens(agent.window.totalTokens)}</td>
+            <td style={cell}>
+              <ShareBar percent={agent.windowSharePercent} />
+            </td>
+          </tr>
+        ))}
+      </tbody>
+      <tfoot>
+        <tr style={{ background: t.card }}>
+          <td style={{ ...cell, borderBottom: "none", fontWeight: 600 }}>
+            All agents
+            <div style={{ fontSize: "11px", color: t.mutedFg, fontWeight: 400, marginTop: "2px" }}>
+              {report.agents.length} agent{report.agents.length === 1 ? "" : "s"} ·{" "}
+              {report.totals.window.runCount.toLocaleString()} recorded run
+              {report.totals.window.runCount === 1 ? "" : "s"}
+            </div>
+          </td>
+          <td style={{ ...cellNum, borderBottom: "none", fontWeight: 600 }}>
+            {formatTokens(report.totals.today.totalTokens)}
+          </td>
+          <td style={{ ...cellNum, borderBottom: "none", fontWeight: 600 }}>
+            {formatTokens(report.totals.window.totalTokens)}
+          </td>
+          <td style={{ ...cell, borderBottom: "none" }} />
+        </tr>
+      </tfoot>
+    </table>
+  );
+}
+
+/**
+ * Share of the company window total.
+ *
+ * The bar is decoration for the number beside it, so it is hidden from the
+ * accessibility tree rather than given a redundant label of its own.
+ */
+function ShareBar({ percent }: { percent: number }) {
+  const width = Math.max(0, Math.min(100, percent));
+  return (
+    <span style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+      <span
+        aria-hidden="true"
+        style={{
+          flex: 1,
+          minWidth: "40px",
+          height: "6px",
+          background: t.muted,
+          borderRadius: "999px",
+          overflow: "hidden",
+        }}
+      >
+        <span
+          style={{
+            display: "block",
+            width: `${width}%`,
+            height: "100%",
+            background: t.fg,
+            opacity: 0.55,
+          }}
+        />
+      </span>
+      <span
+        style={{
+          fontSize: "11px",
+          color: t.mutedFg,
+          fontVariantNumeric: "tabular-nums",
+          minWidth: "38px",
+          textAlign: "right",
+        }}
+      >
+        {percent.toFixed(1)}%
+      </span>
+    </span>
+  );
+}
