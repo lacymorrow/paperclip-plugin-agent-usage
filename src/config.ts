@@ -25,11 +25,30 @@
 // one exists.
 
 import type { EnvSecretRefBinding } from "@paperclipai/plugin-sdk";
+import { DEFAULT_CONFIG } from "./constants.ts";
 
 export interface PluginConfig {
   pollIntervalMinutes?: number;
   providers?: string[];
   claudeOAuthTokenRef?: string | EnvSecretRefBinding | null;
+  claudeCliFallback?: boolean;
+}
+
+/**
+ * Whether a failed OAuth usage API call may fall back to the `claude /usage`
+ * CLI probe. On unless the operator turned it off. See GitHub #101: on a
+ * self-hosted install where agents share a container with the plugin worker,
+ * the probe starts a full Claude Code process on every poll for as long as the
+ * API path keeps failing, under whatever Claude login the worker can see.
+ */
+export function isCliFallbackEnabled(config: PluginConfig): boolean {
+  const raw: unknown = config.claudeCliFallback;
+  if (typeof raw === "boolean") return raw;
+  // A checkbox round-tripped through a form encoder can arrive as a string.
+  // Honoring an explicit "false" matters more than type purity here: spawning
+  // the probe anyway is the one thing this setting exists to prevent.
+  if (typeof raw === "string") return raw.trim().toLowerCase() !== "false";
+  return DEFAULT_CONFIG.claudeCliFallback;
 }
 
 /** The slice of `PluginContext` this module needs. */

@@ -7,11 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `claudeCliFallback` setting (default `true`, so existing installs are unchanged). Set it to `false` to keep the plugin on the OAuth usage API: a failed poll is reported as an error on the widget and as `degraded` on the health panel instead of starting `claude /usage`, and a failed snapshot now carries the `source` of the path that failed ([#101]).
+
 ### Fixed
 
 - The `claude /usage` CLI fallback no longer leaves a `claude` process behind when a probe times out. Everything the probe starts is now sent SIGTERM and then SIGKILL on timeout, exit and worker shutdown, and the probe sends Ctrl-C twice to quit cleanly ([#92]).
 
 [#92]: https://github.com/lacymorrow/paperclip-plugin-agent-usage/issues/92
+[#101]: https://github.com/lacymorrow/paperclip-plugin-agent-usage/issues/101
 
 ## [0.1.5] - 2026-10-28
 

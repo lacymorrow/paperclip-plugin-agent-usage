@@ -1,1 +1,1 @@
-export { PLUGIN_ID, PLUGIN_VERSION } from "./constants.js";
+export { PLUGIN_ID, PLUGIN_VERSION } from "./constants.ts";

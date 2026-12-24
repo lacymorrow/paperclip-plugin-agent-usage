@@ -105,6 +105,7 @@ Configuration lives on Paperclip's own generated settings form (Instance Setting
 | `pollIntervalMinutes` | How often to refresh usage data | `15` |
 | `providers` | Which providers to track | `["claude"]` |
 | `claudeOAuthTokenRef` | A Claude Code OAuth token (`claude setup-token`), stored as a Paperclip secret. Checked first. | *(unset)* |
+| `claudeCliFallback` | Run the Claude CLI (`claude /usage`) when the usage API call fails | `true` |
 
 OAuth credentials are auto-detected in this order: the `claudeOAuthTokenRef`
 secret, the `CLAUDE_CODE_OAUTH_TOKEN` environment variable, then your local
@@ -121,6 +122,22 @@ instead — it uses Paperclip's own secret store, resolved by the host at
 call time, and is the only mechanism that reaches the worker process under
 that sandboxing model. Generate a token with `claude setup-token`, then
 select it in the secret picker for this field. Use the picker: pasted text is not resolved (the host refuses a bare string), and the plugin reports it in its health panel and rejects it when you save, rather than silently falling back.
+
+### Turning off the CLI fallback
+
+By default a failed usage API call falls back to the CLI probe: the plugin runs
+`claude /usage` under `script` and reads the quota off the terminal output. On
+an install where the plugin worker shares a container with agent runs, that is
+often more than you want from a usage widget. It starts a full Claude Code
+process on every poll for as long as the API path keeps failing, under whatever
+Claude login the worker can see.
+
+Set `claudeCliFallback` to `false` and the plugin stays on the API path. A
+failed poll then produces `ok: false` with the API error (and `source:
+"anthropic-oauth"`, so you can tell which path failed), shown on the widget and
+reported as `degraded` on the health panel. The last good history entry is kept.
+Pair it with `claudeOAuthTokenRef`: with the fallback off and no token
+configured, there is no source left and every poll reports that.
 
 ## Agent tools
 

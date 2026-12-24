@@ -30,4 +30,7 @@ export const STATE_KEYS = {
 export const DEFAULT_CONFIG = {
   pollIntervalMinutes: 15,
   providers: ["claude"] as string[],
+  // On by default: an install with no OAuth token has only the CLI probe, so
+  // defaulting to off would leave those installs with no usage data at all.
+  claudeCliFallback: true,
 } as const;
