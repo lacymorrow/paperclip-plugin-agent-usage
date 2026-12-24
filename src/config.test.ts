@@ -9,7 +9,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { readPluginConfig, type ConfigReadContext } from "./config.ts";
+import { isCliFallbackEnabled, readPluginConfig, type ConfigReadContext } from "./config.ts";
 
 const SCOPE_REFUSED =
   'Plugin "p" is not allowed to perform "config.get": company context is required';
@@ -154,5 +154,29 @@ describe("readPluginConfig", () => {
   it("treats a null config row as empty rather than throwing", async () => {
     const { ctx } = stubContext({ config: { "co-1": null }, companies: [{ id: "co-1" }] });
     assert.deepEqual(await readPluginConfig(ctx), {});
+  });
+});
+
+// GH #101 / LAC-10731 — operators on a shared container need the CLI probe off.
+describe("isCliFallbackEnabled", () => {
+  it("defaults to on when the setting is absent", () => {
+    assert.equal(isCliFallbackEnabled({}), true);
+  });
+
+  it("honors an explicit boolean", () => {
+    assert.equal(isCliFallbackEnabled({ claudeCliFallback: true }), true);
+    assert.equal(isCliFallbackEnabled({ claudeCliFallback: false }), false);
+  });
+
+  it("treats a stringified false as off", () => {
+    // A checkbox round-tripped through a form encoder can arrive as a string.
+    // Spawning the probe anyway is the one failure this setting exists to stop.
+    assert.equal(isCliFallbackEnabled({ claudeCliFallback: "false" } as never), false);
+    assert.equal(isCliFallbackEnabled({ claudeCliFallback: "FALSE" } as never), false);
+    assert.equal(isCliFallbackEnabled({ claudeCliFallback: "true" } as never), true);
+  });
+
+  it("defaults to on for a value that is neither a boolean nor a string", () => {
+    assert.equal(isCliFallbackEnabled({ claudeCliFallback: null } as never), true);
   });
 });

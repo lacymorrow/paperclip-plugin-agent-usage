@@ -12,15 +12,15 @@ import {
   type ToolResult,
   type ToolRunContext,
 } from "@paperclipai/plugin-sdk";
-import { killActiveProbes, runProbeShell } from "./cli-probe.js";
-import { DEFAULT_CONFIG, JOB_KEYS, STATE_KEYS, TOOL_NAMES } from "./constants.js";
-import { readPluginConfig, type PluginConfig } from "./config.js";
+import { killActiveProbes, runProbeShell } from "./cli-probe.ts";
+import { DEFAULT_CONFIG, JOB_KEYS, STATE_KEYS, TOOL_NAMES } from "./constants.ts";
+import { isCliFallbackEnabled, readPluginConfig, type PluginConfig } from "./config.ts";
 import {
   TOKEN_REF_FAILURE_MESSAGES,
   isRawStringRef,
   resolveTokenRef,
   type TokenRefFailure,
-} from "./token-ref.js";
+} from "./token-ref.ts";
 import {
   type AnthropicUsageResponse,
   type QuotaWindow,
@@ -30,7 +30,7 @@ import {
   friendlyErrorMessage,
   parseAnthropicResponse,
   parseClaudeCliUsageText,
-} from "./parsing.js";
+} from "./parsing.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -233,6 +233,44 @@ async function fetchClaudeCliQuota(timeoutMs = 20_000): Promise<QuotaWindow[]> {
 // Core fetch logic
 // ---------------------------------------------------------------------------
 
+// The I/O a poll performs, injected so the decision between the API path and
+// the CLI probe can be unit-tested without a network, a keychain or a spawned
+// `claude` (GitHub #101).
+export interface PollDeps {
+  readToken(ctx: PluginContext, config: PluginConfig): Promise<string | null>;
+  readAccount(): Promise<string | null>;
+  fetchApiUsage(token: string): Promise<QuotaWindow[]>;
+  fetchCliUsage(): Promise<QuotaWindow[]>;
+}
+
+const livePollDeps: PollDeps = {
+  readToken: (ctx, config) =>
+    readLocalClaudeToken(ctx.secrets, ctx.logger, config.claudeOAuthTokenRef),
+  readAccount: readLocalClaudeAccount,
+  fetchApiUsage: fetchAnthropicUsage,
+  fetchCliUsage: () => fetchClaudeCliQuota(),
+};
+
+// Message for the one configuration that can produce no data at all: no OAuth
+// token to call the API with, and the operator has turned the probe off.
+export const NO_TOKEN_WITHOUT_FALLBACK =
+  "No Claude OAuth token available and the Claude CLI fallback is off. Set the Claude OAuth Token setting, or turn the fallback back on.";
+
+// Last poll failure, reported by onHealth. Holds the same message the widget
+// shows, so an install running API-only sees why its polls stopped returning
+// data instead of a plugin that claims to be fine.
+let lastPollError: string | null = null;
+
+/** Health contribution from the most recent poll, or `null` when it succeeded. */
+function pollHealth(): PluginHealthDiagnostics | null {
+  if (!lastPollError) return null;
+  return {
+    status: "degraded",
+    message: `Last usage poll failed: ${lastPollError}`,
+    details: { lastPollError },
+  };
+}
+
 // Serialize pollAndStore so the scheduled job, the `refresh` action, and the
 // tool-driven stale-snapshot fallback never read-modify-write `usage-history`
 // concurrently. Each caller queues onto a shared promise chain and runs its
@@ -246,10 +284,13 @@ function pollAndStore(ctx: PluginContext): Promise<ProviderSnapshot> {
   return next;
 }
 
-async function runPollAndStore(ctx: PluginContext): Promise<ProviderSnapshot> {
+export async function runPollAndStore(
+  ctx: PluginContext,
+  deps: PollDeps = livePollDeps,
+): Promise<ProviderSnapshot> {
   const config = await readPluginConfig(ctx);
   const enabledProviders = config.providers ?? DEFAULT_CONFIG.providers;
-  const account = await readLocalClaudeAccount();
+  const account = await deps.readAccount();
 
   if (!enabledProviders.includes("claude")) {
     const snapshot: ProviderSnapshot = {
@@ -261,27 +302,37 @@ async function runPollAndStore(ctx: PluginContext): Promise<ProviderSnapshot> {
       windows: [],
       fetchedAt: new Date().toISOString(),
     };
+    // Not a live failure: don't leave an earlier one for onHealth to report.
+    lastPollError = null;
     await ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.latestQuota }, snapshot);
     return snapshot;
   }
 
+  const cliFallback = isCliFallbackEnabled(config);
+
   let snapshot: ProviderSnapshot;
+  // The path a failure is attributed to, set as soon as the poll commits to
+  // one, so a failed snapshot says which of the two produced the error.
+  let source: string | null = null;
   try {
-    const token = await readLocalClaudeToken(ctx.secrets, ctx.logger, config.claudeOAuthTokenRef);
+    const token = await deps.readToken(ctx, config);
     let windows: QuotaWindow[];
-    let source: string;
 
     if (token) {
+      source = "anthropic-oauth";
       try {
-        windows = await fetchAnthropicUsage(token);
-        source = "anthropic-oauth";
-      } catch {
-        windows = await fetchClaudeCliQuota();
+        windows = await deps.fetchApiUsage(token);
+      } catch (apiError) {
+        // Fallback off: report the API failure rather than starting a `claude`
+        // process the operator asked this plugin not to start (GitHub #101).
+        if (!cliFallback) throw apiError;
         source = "claude-cli";
+        windows = await deps.fetchCliUsage();
       }
     } else {
-      windows = await fetchClaudeCliQuota();
+      if (!cliFallback) throw new Error(NO_TOKEN_WITHOUT_FALLBACK);
       source = "claude-cli";
+      windows = await deps.fetchCliUsage();
     }
     snapshot = {
       provider: "claude",
@@ -292,17 +343,19 @@ async function runPollAndStore(ctx: PluginContext): Promise<ProviderSnapshot> {
       windows,
       fetchedAt: new Date().toISOString(),
     };
+    lastPollError = null;
   } catch (err) {
     const message = friendlyErrorMessage(err);
     snapshot = {
       provider: "claude",
-      source: null,
+      source,
       account,
       ok: false,
       error: message,
       windows: [],
       fetchedAt: new Date().toISOString(),
     };
+    lastPollError = message;
     await ctx.state.set({ scopeKind: "instance", stateKey: STATE_KEYS.lastError }, message);
     ctx.logger.warn("Usage poll failed", { error: message });
   }
@@ -503,7 +556,7 @@ const plugin: PaperclipPlugin = definePlugin({
         details: { claudeOAuthTokenRef: tokenRefFailure },
       };
     }
-    return { status: "ok", message: "Agent Usage plugin running" };
+    return pollHealth() ?? { status: "ok", message: "Agent Usage plugin running" };
   },
 
   async onValidateConfig(config) {
@@ -513,5 +566,7 @@ const plugin: PaperclipPlugin = definePlugin({
     return { ok: true };
   },
 });
+
+export default plugin;
 
 runWorker(plugin, import.meta.url);

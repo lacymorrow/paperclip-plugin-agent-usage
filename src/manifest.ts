@@ -8,7 +8,7 @@ import {
   PLUGIN_VERSION,
   SLOT_IDS,
   TOOL_NAMES,
-} from "./constants.js";
+} from "./constants.ts";
 
 const manifest: PaperclipPluginManifestV1 = {
   id: PLUGIN_ID,
@@ -68,6 +68,13 @@ const manifest: PaperclipPluginManifestV1 = {
         title: "Claude OAuth Token",
         description:
           "A Claude Code OAuth token (generate one with `claude setup-token`), stored as a Paperclip secret. Use the secret picker; pasted text is rejected. Checked first, before any credentials file or CLAUDE_CODE_OAUTH_TOKEN environment variable — the only reliable option when Paperclip runs the plugin worker in its own sandboxed process without the host's environment.",
+      },
+      claudeCliFallback: {
+        type: "boolean",
+        title: "Claude CLI Fallback",
+        description:
+          "When the usage API call fails, run `claude /usage` and read the quota off its output. Turn this off to stay on the API path only: failed polls are then shown as errors on the widget and the health panel, and without a Claude OAuth Token above there is no usage data at all.",
+        default: DEFAULT_CONFIG.claudeCliFallback,
       },
     },
   },
